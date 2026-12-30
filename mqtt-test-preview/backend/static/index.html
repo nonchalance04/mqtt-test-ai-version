@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fieldview · MQTT sensor monitor</title>
+    <link rel="icon" href="/static/leaf.svg" />
+    <link rel="stylesheet" href="/static/style.css" />
+    <script defer src="/static/chart.umd.min.js"></script>
+    <script defer src="/static/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <img width="38" height="38" src="/static/leaf.svg" alt="" /><b
+          >Fieldview</b
+        ><span>MQTT monitor</span><a href="/docs">API docs ↗</a>
+      </div>
+    </header>
+    <main class="wrap">
+      <section class="title">
+        <div>
+          <h1>Sensor overview</h1>
+          <span id="source">Connecting to preview…</span>
+        </div>
+        <div class="clock"><b id="time">—</b> Asia/Manila</div>
+      </section>
+      <div id="health" aria-live="polite"></div>
+      <div role="alert" id="warning"></div>
+      <section id="cards" aria-label="Current conditions"></section>
+      <section class="panel">
+        <div class="head">
+          <h2>Reading history</h2>
+          <div class="filters">
+            <select id="metric" aria-label="Measurement">
+              <option value="soil_moisture">Soil moisture · ADC</option>
+              <option value="temperature">Temperature · °C</option>
+              <option value="humidity">Humidity · %</option>
+            </select>
+            <select id="zone" aria-label="Zone"></select>
+            <select id="period" aria-label="Time range">
+              <option value="15">Last 15 min</option>
+              <option value="60" selected>Last hour</option>
+              <option value="1440">Last 24 hours</option>
+              <option value="0">All time</option>
+            </select>
+          </div>
+        </div>
+        <div id="legend"></div>
+        <div class="plot">
+          <canvas id="chart" aria-label="Readings by reception time"></canvas>
+          <p id="empty">Waiting for readings</p>
+        </div>
+        <footer>Reception time · Asia/Manila · Up to 500 latest samples</footer>
+      </section>
+      <section class="panel table">
+        <div class="head">
+          <h2>Recent readings</h2>
+          <span>All streams · Last 12</span>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Received</th>
+                <th>Stream</th>
+                <th>Raw value</th>
+                <th>Measured</th>
+                <th>Source</th>
+                <th>Boot / Seq</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <footer>
+        All times in Asia/Manila. Demo relative moisture uses probe calibration
+        and does not represent volumetric water content.
+      </footer>
+    </main>
+  </body>
+</html>

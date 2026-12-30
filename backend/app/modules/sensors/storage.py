@@ -10,14 +10,25 @@ class SensorStorage:
         self._readings: dict[SensorKey, SensorReading] = {}
         self._lock = Lock()
 
-    def save(self, reading: SensorReading) -> None:
+    def save(self, reading: SensorReading) -> bool:
+        """Store a reading only if its reception timestamp is newer."""
         key: SensorKey = (
             reading.zone_id,
             reading.sensor_type
         )
 
         with self._lock:
-            self._readings[key] = reading
+            existing = self._readings.get(key)
+
+            if (
+                existing is not None 
+                and reading.received_at <= existing.received_at 
+            ):
+                return False 
+
+            self._readings[key] = reading 
+
+            return True
 
     def get(self, zone_id: ZoneId | None, sensor_type: SensorType) -> SensorReading | None:
         key: SensorKey = (zone_id, sensor_type)

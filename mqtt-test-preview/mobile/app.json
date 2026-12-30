@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "name": "Fieldview",
+    "slug": "fieldview-mobile",
+    "version": "1.0.0",
+    "scheme": "fieldview",
+    "android": {
+      "package": "com.fieldview.mobile.dev"
+    },
+    "plugins": [
+      "expo-dev-client"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+.env
+.runtime/
+**/.venv/
+__pycache__/
+.pytest_cache/
+secrets.h
+node_modules/
+.ruff_cache/

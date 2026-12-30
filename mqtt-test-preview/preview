@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Own isolated processes and their lifecycle. Run from any directory."""
+
+import fcntl
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess as sp
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+root = Path(__file__).resolve().parent
+os.chdir(root)
+os.umask(0o077)
+env = os.environ
+for file in (".env", ".env.example"):
+    if Path(file).exists():
+        for line in Path(file).read_text().splitlines():
+            if line and not line.startswith("#"):
+                key, value = line.split("=", 1)
+                env.setdefault(key, value)
+cmd, *args = sys.argv[1:] or ["start"]
+test = cmd == "test"
+profile = "test_" + secrets.token_hex(5) if test else env.get("PROFILE", "demo")
+if not re.fullmatch("[a-z][a-z0-9_]{0,25}", profile):
+    sys.exit("Invalid profile")
+state = root / ".runtime" / profile
+state.mkdir(parents=True, exist_ok=not test)
+env["PREVIEW_DIR"] = str(state)
+env["UV_CACHE_DIR"] = env.get("UV_CACHE_DIR", str(root / ".runtime/cache"))
+env["UV_LINK_MODE"] = "copy"
+os.chdir("backend")
+python = Path.cwd() / ".venv/bin/python"
+
+
+def run(*argv):
+    sp.run(argv, check=True)
+
+
+def main():
+    if cmd in ("stop", "restart-api", "restart-broker"):
+        pending = state / f"request-{os.getpid()}"
+        pending.write_text(cmd)
+        pending.replace(state / "request")
+        return
+    if cmd == "sim":
+        active = state / "active"
+        if not active.exists() or (state / "source").read_text() != "simulator":
+            sys.exit("Start this simulator profile first")
+        os.execv(python, [str(python), "simulator.py", *args])
+    if cmd not in ("start", "test"):
+        sys.exit("Usage: ./preview start|stop|test|sim|restart-api|restart-broker")
+    lock = (state / "lock").open("w")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    (state / "request").unlink(missing_ok=True)
+    (state / "active").unlink(missing_ok=True)
+    if test:
+        env.update(
+            MQTT_PORT="21884",
+            HTTP_PORT="28001",
+            SOURCE="simulator",
+            DEVICE_ID="ESP32-01",
+            ZONE_IDS="1,2",
+            LAN_IP="",
+            PROFILE_1="1,3200,1400",
+            PROFILE_2="1,3100,1200",
+            FRESH_SECONDS="30",
+            RECENT_SECONDS="60",
+            QUEUE_SIZE="512",
+            HEARTBEAT_TIMEOUT="15",
+        )
+    mqtt, http = int(env["MQTT_PORT"]), int(env["HTTP_PORT"])
+    if (
+        not (1024 <= mqtt <= 65535 and 1024 <= http <= 65535)
+        or mqtt == 1883
+        or mqtt == http
+    ):
+        sys.exit("Use distinct preview ports and avoid MQTT 1883")
+    for port in (mqtt, http):
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", port))
+    if "mosquitto version 2." not in sp.check_output(["mosquitto", "-h"], text=True):
+        sys.exit("Requires Mosquitto 2 for local-only mode")
+    env["UV_PROJECT_ENVIRONMENT"] = str(python.parent.parent)
+    run("uv", "sync", "--locked")
+    pg = Path(sp.check_output(["pg_config", "--bindir"], text=True).strip())
+    if not (pg / "postgres").exists():
+        sys.exit("Install native PostgreSQL server tools")
+    data = state / "pg"
+    password = state / "password"
+    if not password.exists():
+        password.write_text(secrets.token_hex(24))
+    with tempfile.TemporaryDirectory(prefix="mqpg-") as sock:
+        for key in list(env):
+            if key.startswith("PG"):
+                del env[key]
+        env.update(
+            PGHOST=sock,
+            PGUSER="preview_" + profile,
+            PGDATABASE="mqtt_" + profile,
+            PGPASSWORD=password.read_text(),
+            PGPORT="5432",
+        )
+        if not data.exists():
+            run(
+                pg / "initdb",
+                "-D",
+                data,
+                "-U",
+                env["PGUSER"],
+                "--pwfile",
+                password,
+                "--auth=scram-sha-256",
+                "--locale=C",
+                "--encoding=UTF8",
+                "--no-instructions",
+            )
+        broker = state / "mosquitto.conf"
+        conf = f"per_listener_settings true\nlistener {mqtt} 127.0.0.1\nallow_anonymous true\npersistence false\n"
+        if env["LAN_IP"]:
+            import ipaddress
+
+            address = ipaddress.IPv4Address(env["LAN_IP"])
+            blocks = ("192.168.0.0/16", "172.16.0.0/12", "10.0.0.0/8")
+            if (
+                not any(address in ipaddress.ip_network(b) for b in blocks)
+                or env["SOURCE"] != "hardware"
+            ):
+                sys.exit("Use a private LAN IP with SOURCE=hardware")
+            conf += f"listener {int(env['LAN_PORT'])} {address}\nallow_anonymous false\npassword_file {state}/lan.passwd\n"
+        broker.write_text(conf)
+        commands = {
+            "postgres": [pg / "postgres", "-D", data, "-k", sock, "-h", ""],
+            "broker": ["mosquitto", "-c", broker]
+            if env["LAN_IP"]
+            else ["mosquitto", "-p", str(mqtt)],
+            "api": [
+                python,
+                "-m",
+                "uvicorn",
+                "app.main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(http),
+                "--workers",
+                "1",
+                "--no-access-log",
+            ],
+        }
+        children = {}
+
+        def start(name):
+            log = (state / (name + ".log")).open("a")
+            children[name] = sp.Popen(
+                commands[name], stdout=log, stderr=sp.STDOUT, start_new_session=True
+            )
+            log.close()
+
+        def stop(name):
+            child = children[name]
+            if child.poll() is None:
+                child.send_signal(
+                    signal.SIGINT if name == "postgres" else signal.SIGTERM
+                )
+                child.wait(timeout=20)
+
+        def check():
+            for name, child in children.items():
+                if child.poll() is not None:
+                    raise RuntimeError((state / (name + ".log")).read_text()[-1500:])
+
+        def terminate(*_):
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, terminate)
+        try:
+            start("postgres")
+            for _ in range(150):
+                check()
+                if sp.call([pg / "pg_isready", "-d", "postgres", "-q"]) == 0:
+                    break
+                time.sleep(0.1)
+            if not sp.check_output(
+                [
+                    pg / "psql",
+                    "-XAt",
+                    "-d",
+                    "postgres",
+                    "-c",
+                    f"SELECT 1 FROM pg_database WHERE datname='{env['PGDATABASE']}'",
+                ]
+            ).strip():
+                run(pg / "createdb", env["PGDATABASE"])
+            run(python, "-m", "alembic", "upgrade", "head")
+            run(python, "-m", "app.database")
+            start("broker")
+            time.sleep(0.3)
+            check()
+            if test:
+                run(python, "-m", "pytest", "-q", *args)
+                return
+            start("api")
+            for _ in range(150):
+                check()
+                try:
+                    with socket.create_connection(("127.0.0.1", http), timeout=0.2):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                raise RuntimeError("API startup timed out")
+            (state / "source").write_text(env["SOURCE"])
+            (state / "active").write_text(str(mqtt))
+            print(
+                f"Profile {profile} · http://127.0.0.1:{http}/dashboard · MQTT {mqtt} · Ctrl+C to stop",
+                flush=True,
+            )
+            while True:
+                time.sleep(0.2)
+                if children["broker"].poll() is not None:
+                    start("broker")
+                    time.sleep(.3)
+                check()
+                request = state / "request"
+                if request.exists():
+                    action = request.read_text()
+                    request.unlink()
+                    if action == "stop":
+                        break
+                    if action in ("restart-broker", "restart-api"):
+                        name = action.split("-")[1]
+                        stop(name)
+                        start(name)
+        finally:
+            (state / "active").unlink(missing_ok=True)
+            for name in reversed(children):
+                stop(name)
+            if test:
+                shutil.rmtree(state)
+
+
+try:
+    main()
+except KeyboardInterrupt:
+    pass
