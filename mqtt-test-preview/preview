@@ -85,8 +85,17 @@ def main():
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("127.0.0.1", port))
-    if "mosquitto version 2." not in sp.check_output(["mosquitto", "-h"], text=True):
-        sys.exit("Requires Mosquitto 2 for local-only mode")
+    # Mosquitto 2.0.18 prints valid help but exits with status 3.
+    try:
+        help_result = sp.run(
+            ["mosquitto", "-h"], stdout=sp.PIPE, stderr=sp.STDOUT, text=True
+        )
+    except FileNotFoundError:
+        sys.exit("Install Mosquitto 2 and ensure mosquitto is on PATH")
+    if help_result.returncode not in (0, 3) or not help_result.stdout.startswith(
+        "mosquitto version 2."
+    ):
+        sys.exit(f"Requires Mosquitto 2 for local-only mode\n{help_result.stdout.strip()}")
     env["UV_PROJECT_ENVIRONMENT"] = str(python.parent.parent)
     run("uv", "sync", "--locked")
     pg = Path(sp.check_output(["pg_config", "--bindir"], text=True).strip())
